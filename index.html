@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'self' file:; style-src 'unsafe-inline'; img-src data:; connect-src https://api.github.com">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src https://api.github.com">
 <meta name="referrer" content="no-referrer">
 <title>Money — monthly</title>
 <style>
@@ -29,7 +29,6 @@ canvas{width:100%;background:#10161d;border:1px solid var(--l);border-radius:8px
   <button id="exp" title="Download a backup of all data">Backup</button><button id="impb" title="Load a backup file">Restore</button><input id="imp" type="file" accept=".json" hidden>
 </header>
 <main id="app"></main>
-<script>if (location.protocol === "file:") document.write('<script src="degiro_snapshot.js"><\/script>');</script>
 <script>
 "use strict";
 const KEY = "money.v1", SKEY = "money.sync", $ = s => document.querySelector(s);
@@ -48,7 +47,8 @@ const DEFAULTS = {
     categories: ["Housing (rent/mortgage)", "Utilities & internet", "Groceries", "Transport", "Health", "Insurance",
       "Phone & subscriptions", "Eating out & leisure", "Shopping & personal", "Travel", "Other"].map((n, i) => ({ id: "c" + i, name: n, budget: 0 })),
     savings: [{ id: "inv", name: "Invested (e.g. broker plan)", target: 0 }, { id: "sav", name: "To savings / emergency fund", target: 0 }],
-    accounts: [{ id: "cur", name: "Current account", emergency: false }, { id: "efund", name: "Savings / emergency fund", emergency: true }],
+    accounts: [{ id: "cur", name: "Current account", emergency: false }, { id: "efund", name: "Savings / emergency fund", emergency: true },
+      { id: "brk", name: "Investments (broker)", emergency: false }],
     emergencyMonths: 6
   },
   months: {}
@@ -57,13 +57,13 @@ let db = load(), view = "month", cur = thisMonth();
 
 function load() { try { const d = JSON.parse(localStorage.getItem(KEY)); if (d && d.settings) return d; } catch (e) {} return JSON.parse(JSON.stringify(DEFAULTS)); }
 function save() { db.updated = new Date().toISOString(); localStorage.setItem(KEY, JSON.stringify(db)); schedulePush(); }
-function blank() { return { income: {}, expenses: {}, saved: {}, balances: {}, degiro: null, note: "" }; }
+function blank() { return { income: {}, expenses: {}, saved: {}, balances: {}, note: "" }; }
 function month(m) { return db.months[m] || (db.months[m] = blank()); }
-function has(m) { const x = db.months[m]; return !!x && !!(sum(x.income) || sum(x.expenses) || sum(x.saved) || sum(x.balances) || x.degiro); }
+function has(m) { const x = db.months[m]; return !!x && !!(sum(x.income) || sum(x.expenses) || sum(x.saved) || sum(x.balances)); }
 
 // ---------- GitHub sync (private data repo; fine-grained token kept in this browser only) ----------
 let sync = (() => { try { return JSON.parse(localStorage.getItem(SKEY)); } catch (e) { return null; } })();
-let remoteSha = null, remoteUpdated = null, pushTimer = null, REMOTE_SNAP = null;
+let remoteSha = null, remoteUpdated = null, pushTimer = null;
 const b64e = s => { const b = new TextEncoder().encode(s); let t = ""; for (let i = 0; i < b.length; i += 0x8000) t += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(t); };
 const b64d = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g, "")), c => c.charCodeAt(0)));
 const ghUrl = p => `https://api.github.com/repos/${encodeURIComponent(sync.owner)}/${encodeURIComponent(sync.repo)}/contents/${p.split("/").map(encodeURIComponent).join("/")}`;
@@ -94,7 +94,6 @@ async function pull() {
       if (!db.updated || remoteUpdated >= db.updated) { db = remote; localStorage.setItem(KEY, JSON.stringify(db)); }
       else await push();
     }
-    try { const s = await ghGet("degiro_snapshot.json"); REMOTE_SNAP = s ? JSON.parse(s.text) : null; } catch (e) {}
     if (!/saved|loaded/.test($("#st").textContent)) status("☁ synced " + hhmm());
   } catch (e) { status("⚠ sync: " + e.message + " (working locally)", true); }
   render();
@@ -123,20 +122,12 @@ async function push() {
 function schedulePush() { if (!sync) return; clearTimeout(pushTimer); status("unsaved changes…"); pushTimer = setTimeout(push, 1500); }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && sync && !pushTimer) pull(); });
 
-// ---------- DEGIRO value: synced snapshot (written weekly by the Trading Lab) or a local snapshot file ----------
-function snap() {
-  const L = window.DEGIRO_SNAPSHOT || null, R = REMOTE_SNAP;
-  return R && (!L || R.as_of >= L.as_of) ? R : L;
-}
-function snapMonth() { const s = snap(); return s ? String(s.as_of).slice(0, 7) : null; }
-
 function calc(m) {
-  const x = db.months[m] || blank(), S = db.settings, s = snap();
+  const x = db.months[m] || blank(), S = db.settings;
   const income = sum(x.income), spend = sum(x.expenses), saved = sum(x.saved);
   const target = S.savings.reduce((a, k) => a + (+k.target || 0), 0);
-  const deg = x.degiro != null ? +x.degiro : (s && m === snapMonth() ? +s.value : 0);
-  const cash = sum(x.balances), efund = S.accounts.filter(a => a.emergency).reduce((a, k) => a + (+x.balances[k.id] || 0), 0);
-  return { income, spend, saved, target, left: income - spend - saved, rate: income ? saved / income : NaN, cash, deg, worth: cash + deg, efund };
+  const worth = sum(x.balances), efund = S.accounts.filter(a => a.emergency).reduce((a, k) => a + (+x.balances[k.id] || 0), 0);
+  return { income, spend, saved, target, left: income - spend - saved, rate: income ? saved / income : NaN, worth, efund };
 }
 function months12(end) { return Array.from({ length: 12 }, (_, k) => addMonths(end, k - 11)); }
 function avgSpend(end, n = 3) { const ms = Array.from({ length: n }, (_, k) => addMonths(end, -k)).filter(has); return ms.length ? ms.reduce((a, m) => a + calc(m).spend, 0) / ms.length : 0; }
@@ -153,7 +144,7 @@ function row(label, path, val, extra = "") {
 }
 
 function vMonth() {
-  const S = db.settings, x = db.months[cur] || blank(), r = calc(cur), prev = addMonths(cur, -1), s = snap();
+  const S = db.settings, x = db.months[cur] || blank(), r = calc(cur), prev = addMonths(cur, -1);
   const em = avgSpend(cur) ? r.efund / avgSpend(cur) : NaN;
   const kp = (v, t, cls = "") => `<div class="kp"><div class="v ${cls}">${v}</div><div class="s">${t}</div></div>`;
   const budgetTotal = S.categories.reduce((a, c) => a + (+c.budget || 0), 0);
@@ -167,7 +158,7 @@ function vMonth() {
     ${kp(eur(r.saved), "Saved & invested (target " + eur(r.target) + ")", r.target && r.saved >= r.target ? "pos" : "w")}
     ${kp(pct(r.rate), "Savings rate", r.rate >= 0.2 ? "pos" : "")}
     ${kp(eur(r.left), r.left >= 0 ? "Unassigned (left in account)" : "Over-spent (taken from balances)", r.left >= 0 ? "" : "neg")}
-    ${kp(eur(r.worth), "Net worth (balances + DEGIRO)")}
+    ${kp(eur(r.worth), "Net worth (sum of balances)")}
     ${kp(isFinite(em) ? em.toFixed(1) + " mo" : "–", "Emergency fund (target " + S.emergencyMonths + " mo)", em >= S.emergencyMonths ? "pos" : "w")}
   </div>
   <div class="g">
@@ -180,9 +171,8 @@ function vMonth() {
      return row(c.name, "expenses." + c.id, x.expenses[c.id], `<td class="mut">${eur(b)}</td><td class="l"><div class="bar"><i style="width:${Math.min(100, u * 100)}%;background:${u > 1 ? "var(--dn)" : u > 0.9 ? "var(--w)" : "var(--up)"}"></i></div></td><td class="${b - a < 0 ? "neg" : ""}">${b ? eur(b - a) : "–"}</td>`); }).join("")}
    <tr><td class="l"><b>Total</b></td><td><b>${eur(r.spend)}</b></td><td class="mut"><b>${eur(budgetTotal)}</b></td><td></td><td class="${budgetTotal - r.spend < 0 ? "neg" : ""}">${budgetTotal ? eur(budgetTotal - r.spend) : "–"}</td></tr></table></div>
   <div class="g">
-   <div class="c"><h3>Balances at month end</h3><table>${S.accounts.map(a => row(a.name + (a.emergency ? " (emergency)" : ""), "balances." + a.id, x.balances[a.id])).join("")}
-     <tr><td class="l">DEGIRO portfolio</td><td><input type="number" step="0.01" data-p="degiro" value="${x.degiro ?? ""}" placeholder="${s && cur === snapMonth() ? (+s.value).toFixed(0) : "value"}"></td></tr></table>
-     <p class="sm">${s ? `DEGIRO auto-value ${eur(s.value)} (cost ${eur(s.cost)}) as of ${esc(s.as_of)} from the Trading Lab's weekly run; used for ${esc(snapMonth())} and frozen into it once you enter data. Typing a value overrides it.` : "No DEGIRO snapshot available: type the value from the DEGIRO app."}</p></div>
+   <div class="c"><h3>Balances at month end</h3><table>${S.accounts.map(a => row(a.name + (a.emergency ? " (emergency)" : ""), "balances." + a.id, x.balances[a.id])).join("")}</table>
+     <p class="sm">Enter each account's value on the last day of the month (for investments, the portfolio value shown by your broker). Add or rename accounts in Setup.</p></div>
    <div class="c"><h3>Note</h3><textarea data-p="note" rows="5" style="width:100%;background:#10161d;color:var(--t);border:1px solid var(--l);border-radius:6px;padding:6px">${esc(x.note)}</textarea></div>
   </div>`;
 }
@@ -241,12 +231,9 @@ function setPath(obj, path, v) { const p = path.split("."), last = p.pop(); p.re
 
 function bind() {
   document.querySelectorAll("[data-p]").forEach(el => el.onchange = () => {
-    const x = month(cur), p = el.dataset.p, s = snap();
+    const x = month(cur), p = el.dataset.p;
     if (p === "note") x.note = el.value;
-    else if (p === "degiro") x.degiro = el.value === "" ? null : +el.value;
     else { const [g, id] = p.split("."); if (el.value === "") delete x[g][id]; else x[g][id] = +el.value; }
-    // Freeze the weekly DEGIRO snapshot into the month it belongs to, so past months keep their net worth.
-    if (x.degiro == null && p !== "degiro" && s && cur === snapMonth()) x.degiro = +s.value;
     if (!has(cur) && !x.note) delete db.months[cur];
     save(); render();
   });
@@ -270,7 +257,7 @@ function bind() {
   };
   if ($("#sdisc")) $("#sdisc").onclick = () => {
     if (!confirm("Remove the token from this browser? Your data stays in GitHub (and a local copy here).")) return;
-    localStorage.removeItem(SKEY); sync = null; REMOTE_SNAP = null; status("local only"); render();
+    localStorage.removeItem(SKEY); sync = null; status("local only"); render();
   };
 }
 
