@@ -26,6 +26,7 @@ canvas{width:100%;background:#10161d;border:1px solid var(--l);border-radius:8px
 <header><b>💶 Money</b>
   <nav><button data-v="month" class="on">Month</button><button data-v="overview">Overview</button><button data-v="setup">Setup</button></nav>
   <span id="st">local only</span>
+  <button id="dgb" class="p" title="DEGIRO → Inbox/Activity → Transactions or Portfolio → Export → CSV">⬆ Import DEGIRO CSV</button><input id="dgf" type="file" accept=".csv" multiple hidden>
   <button id="exp" title="Download a backup of all data">Backup</button><button id="impb" title="Load a backup file">Restore</button><input id="imp" type="file" accept=".json" hidden>
 </header>
 <main id="app"></main>
@@ -152,7 +153,6 @@ function vMonth() {
   <div class="c"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
     <button id="pm">◀</button><input type="month" id="mon" value="${cur}"><button id="nm">▶</button>
     <button id="copy" title="Copy income, expenses and savings from ${prev}">Copy from ${prev}</button>
-    <button id="dgb" title="DEGIRO → Inbox/Activity → Transactions or Portfolio → Export → CSV">Import DEGIRO CSV</button><input id="dgf" type="file" accept=".csv" multiple hidden>
     <span class="sm">Fill in at month end. ${sync ? "Synced to your private GitHub repo." : "Saved in this browser only: set up Sync (Setup tab) or press Backup."}</span></div></div>
   <div class="c k">
     ${kp(eur(r.income), "Income")}${kp(eur(r.spend), "Spent (budget " + eur(budgetTotal) + ")", budgetTotal && r.spend > budgetTotal ? "neg" : "")}
@@ -297,7 +297,6 @@ function bind() {
     const p = db.months[addMonths(cur, -1)]; if (!p) return alert("Nothing to copy from the previous month.");
     const x = month(cur); ["income", "expenses", "saved"].forEach(g => x[g] = { ...p[g] }); save(); render();
   };
-  if ($("#dgb")) { $("#dgb").onclick = () => $("#dgf").click(); $("#dgf").onchange = e => { const f = [...e.target.files]; e.target.value = ""; if (f.length) importDegiro(f); }; }
   if ($("#sconnect")) $("#sconnect").onclick = () => {
     const tok = $("#stk").value.trim() || (sync && sync.token);
     if (!tok) return alert("Paste your fine-grained token first.");
@@ -332,6 +331,8 @@ $("#exp").onclick = () => {
   a.download = "money-backup-" + new Date().toISOString().slice(0, 10) + ".json"; a.click();
 };
 $("#impb").onclick = () => $("#imp").click();
+$("#dgb").onclick = () => $("#dgf").click();
+$("#dgf").onchange = e => { const f = [...e.target.files]; e.target.value = ""; if (f.length) importDegiro(f); };
 $("#imp").onchange = async e => {
   try { const d = JSON.parse(await e.target.files[0].text()); if (!d.settings || !d.months) throw 0; if (confirm("Replace all current data with this backup?")) { db = d; save(); render(); } }
   catch (err) { alert("Not a valid backup file."); }

@@ -18,7 +18,7 @@ Without sync, data stays in that browser only (`localStorage`). Use **Backup / R
 ## Monthly routine (≈ 5 minutes, at month end)
 1. **Month** tab → **Copy from <last month>**, then correct what changed.
 2. Enter income, expenses per category, what you **saved & invested**, and the month-end **balances**.
-3. Optional: **Import DEGIRO CSV**. DEGIRO → Inbox/Activity → *Transactions* or *Portfolio* → Export → CSV; you can select several files at once. They're read in the browser only.
+3. Optional: **⬆ Import DEGIRO CSV** (top bar, every tab). DEGIRO → Inbox/Activity → *Transactions* or *Portfolio* → Export → CSV; you can select several files at once. They're read in the browser only.
    - **Transactions** → **Invested** for each month in the file: buys − sells, fees included. Overlapping exports are never double counted.
    - **Portfolio** → the **Investments (broker)** balance (holdings + broker cash) for the month of the file's date.
 
