@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Money — tests</title>
+<style>body{font:14px system-ui;background:#0f1419;color:#e2e8ef;padding:16px}.ok{color:#3ddc84}.ko{color:#ff6b6b}#sandbox{display:none}td{padding:2px 8px}</style>
+</head>
+<body>
+<h1>Money — tests</h1>
+<p id="sum">running…</p>
+<table id="out"></table>
+<div id="sandbox"></div>
+<script>
+"use strict";
+// Loads index.html, runs its script in a sandbox (in-memory localStorage, stubbed dialogs) and checks the pure logic.
+const results = [];
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function t(name, cond, detail = "") { results.push([name, !!cond, detail]); }
+
+(async () => {
+  const html = await (await fetch("index.html", { cache: "no-store" })).text();
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const code = doc.querySelector("script").textContent;
+  doc.querySelectorAll("script").forEach(s => s.remove());
+  document.getElementById("sandbox").innerHTML = doc.body.innerHTML;
+  const store = {}, fakeLS = { getItem: k => k in store ? store[k] : null, setItem: (k, v) => { store[k] = String(v); }, removeItem: k => { delete store[k]; } };
+  let confirmAnswer = true;
+  let api;
+  window.__MONEY_TEST__ = a => { api = a; };
+  new Function("localStorage", "confirm", "alert", code)(fakeLS, () => confirmAnswer, () => {});
+  const A = api;
+
+  // parseAmount
+  t("amount 1234,56", A.parseAmount("1234,56") === 1234.56);
+  t("amount 1.234,56", A.parseAmount("1.234,56") === 1234.56);
+  t("amount 1,234.56", A.parseAmount("1,234.56") === 1234.56);
+  t("amount -0,13", A.parseAmount("-0,13") === -0.13);
+  t("amount € 12", A.parseAmount("€ 12") === 12);
+  t("amount invalid → null", A.parseAmount("abc") === null && A.parseAmount("1,2,3x") === null && A.parseAmount("") === null);
+
+  // sanitize: malicious / malformed backups
+  const evil = { settings: { emergencyMonths: "<svg onload=alert(1)>", incomes: [{ id: "x\"><img src=x>", name: "a" }, { id: "__proto__", name: "p" }, { id: "ok", name: "<b>n</b>" }],
+    categories: [{ id: "c1", name: "Food", budget: "\"><svg>" }] }, months: { "2026-13": {}, "x": {}, "2026-11": { income: { ok: "\"><svg onload=1>", sal: "100,5" }, expenses: { c1: 50, "a b": 3 }, note: 42 } }, updated: "9999" };
+  const s = A.sanitize(evil);
+  t("sanitize drops bad ids", eq(s.settings.incomes.map(i => i.id), ["ok"]));
+  t("sanitize coerces numbers", s.settings.emergencyMonths === 6 && s.settings.categories[0].budget === 0);
+  t("sanitize drops bad month keys", eq(Object.keys(s.months), ["2026-11"]));
+  t("sanitize drops non-numeric amounts", eq(s.months["2026-11"].income, { sal: 100.5 }) && eq(s.months["2026-11"].expenses, { c1: 50 }));
+  t("sanitize keeps names as text (escaped on render)", A.esc(s.settings.incomes[0].name) === "&lt;b&gt;n&lt;/b&gt;" && s.months["2026-11"].note === "42");
+  t("sanitize empty input → defaults", A.sanitize({}).settings.categories.length === 11 && A.sanitize(null).settings.accounts.length === 3);
+
+  // calculations: deleted items and partial months
+  A.db = A.sanitize({ settings: { incomes: [{ id: "sal", name: "S" }], categories: [{ id: "c1", name: "F", budget: 100 }], savings: [{ id: "inv", name: "I", target: 500 }], accounts: [{ id: "cur", name: "C" }, { id: "ef", name: "E", emergency: true }] },
+    months: { "2026-10": { income: { sal: 2000 }, expenses: { c1: 300, gone: 999 }, saved: { inv: 500 }, balances: { cur: 1000, ef: 900 } },
+              "2026-11": { saved: { inv: 700 } }, "2026-12": { balances: { cur: 1500 } } } });
+  const r = A.calc("2026-10");
+  t("orphaned (deleted) category not counted", r.spend === 300 && r.left === 1200);
+  t("savings rate", Math.abs(r.rate - 0.25) < 1e-9 && r.worth === 1900 && r.efund === 900);
+  t("saved-only month is not a flow month", !A.hasFlow("2026-11") && A.has("2026-11"));
+  t("balance-only month is not a flow month", !A.hasFlow("2026-12") && A.hasBal("2026-12"));
+  t("avg spend ignores months without expenses", A.avgSpend("2026-12") === 300);
+
+  // month arithmetic
+  t("addMonths across years", A.addMonths("2026-12", 1) === "2027-01" && A.addMonths("2026-01", -1) === "2025-12" && A.addMonths("2026-03", -14) === "2025-01");
+
+  // DEGIRO parsing
+  const H = "Date,Time,Product,ISIN,Reference exchange,Venue,Quantity,Price,,Local value,,Value EUR,Exchange rate,AutoFX Fee,Transaction and/or third party fees EUR,Total EUR,Order ID\n";
+  const row = (d, prod, q, tot, id) => `${d},10:00,"${prod}",IE00BK5BQT80,TDG,XGAT,${q},"10,0000",EUR,"0",EUR,"0","0,0000","0,00","-1,00","${tot}",${id}\n`;
+  const f1 = H + row("26-11-2026", "VANGUARD FTSE ALL-WORLD UCITS - (USD) ACCUMULATING ETF", 2, "-327,00", "a") + row("04-12-2026", "X", 1, "-78,20", "b") + row("04-12-2026", "X", 1, "-78,20", "b");
+  const f2 = H + row("26-11-2026", "VANGUARD FTSE ALL-WORLD UCITS - (USD)", 2, "-327,00", "a") + row("05-12-2026", "X", -1, "80,00", "c");
+  const P = A.parseDegiro([{ name: "Transactions.csv", text: "\uFEFF" + f1 }, { name: "Transactions (2).csv", text: f2.replace(/\n/g, "\r\n") }, { name: "notes.csv", text: "hello" }]);
+  const sumM = m => Object.values(P.fills).filter(v => v[0] === m).reduce((a, v) => a + v[1], 0);
+  t("degiro: overlap with renamed product counted once", Math.abs(sumM("2026-11") - 327) < 1e-9);
+  t("degiro: identical partial fills both counted, sells subtract", Math.abs(sumM("2026-12") - (78.2 + 78.2 - 80)) < 1e-9);
+  t("degiro: unrecognised file reported", P.info.some(x => /skipped/.test(x)));
+  const pf = A.parseDegiro([{ name: "Portfolio.csv", text: "Product,Symbol/ISIN,Amount,Closing,Local value,,Value in EUR\nCASH & CASH FUND & FTX CASH (EUR),,,,EUR,\"1017,00\",\"1017,00\"\nVWCE,IE00BK5BQT80,2,\"166,04\",EUR,\"332,08\",\"332,08\"\n" }]);
+  t("degiro: portfolio total incl. cash", Math.abs(pf.portfolio - 1349.08) < 1e-9);
+  t("csv: quotes, escaped quotes, CRLF", eq(A.csvRows('a,"b,c","d""e"\r\nf,g\n'), [["a", "b,c", 'd"e'], ["f", "g"]]));
+
+  // crypto + base64
+  const box = await A.seal("github_pat_TEST", "correct horse");
+  t("token encrypts (not stored in clear)", !JSON.stringify(box).includes("github_pat"));
+  t("token decrypts with passphrase", (await A.unseal(box, "correct horse")) === "github_pat_TEST");
+  let wrong = false; try { await A.unseal(box, "wrong pass"); } catch (e) { wrong = true; }
+  t("wrong passphrase rejected", wrong);
+  t("base64 UTF-8 roundtrip", A.b64d(A.b64e("€ ação 💶")) === "€ ação 💶");
+
+  const ok = results.filter(r => r[1]).length;
+  document.getElementById("sum").innerHTML = `<b class="${ok === results.length ? "ok" : "ko"}">${ok}/${results.length} passed</b>`;
+  document.getElementById("out").innerHTML = results.map(([n, p, d]) => `<tr><td class="${p ? "ok" : "ko"}">${p ? "✔" : "✘"}</td><td>${n}</td><td>${d}</td></tr>`).join("");
+  window.__RESULTS__ = { passed: ok, total: results.length, failed: results.filter(r => !r[1]).map(r => r[0]) };
+})().catch(e => { document.getElementById("sum").textContent = "ERROR " + e.message; window.__RESULTS__ = { error: e.message }; });
+</script>
+</body>
+</html>
