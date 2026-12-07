@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'self' file:; style-src 'unsafe-inline'; img-src data:; connect-src https://api.github.com">
+<meta name="referrer" content="no-referrer">
+<title>Money — monthly</title>
+<style>
+:root{--bg:#0f1419;--p:#171e26;--l:#26313d;--t:#d8e0e8;--m:#8796a5;--a:#4da3ff;--up:#2ecc71;--dn:#ff5c5c;--w:#f5b041}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 "Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--t)}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--l);background:#121920;position:sticky;top:0;z-index:2}
+header b{font-size:17px}nav{display:flex;gap:4px;flex:1}nav button,button{background:none;border:1px solid var(--l);color:var(--t);padding:6px 12px;border-radius:6px;cursor:pointer}
+nav button.on,button.p{background:var(--a);border-color:var(--a);color:#fff}#st{font-size:12px;color:var(--m)}#st.err{color:var(--dn)}
+main{max-width:1100px;margin:auto;padding:14px}.g{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.c{background:var(--p);border:1px solid var(--l);border-radius:10px;padding:14px 16px;margin-bottom:14px;overflow-x:auto}.c h3{margin:0 0 10px;font-size:15px}
+table{border-collapse:collapse;width:100%}th,td{padding:5px 6px;border-bottom:1px solid var(--l);text-align:right;white-space:nowrap}th{color:var(--m);font-weight:600}td.l,th.l{text-align:left}
+input{background:#10161d;border:1px solid var(--l);color:var(--t);border-radius:5px;padding:4px 6px;width:110px;text-align:right;font:inherit}input.n{width:200px;text-align:left}input[type=month]{width:auto}
+.k{display:flex;flex-wrap:wrap;gap:10px}.kp{background:#10161d;border:1px solid var(--l);border-radius:8px;padding:8px 12px;min-width:140px}.kp .v{font-size:19px;font-weight:700}.kp .s{font-size:11.5px;color:var(--m)}
+.pos{color:var(--up)}.neg{color:var(--dn)}.mut{color:var(--m)}.w{color:var(--w)}.sm{font-size:12px;color:var(--m)}
+.bar{height:7px;background:#22303d;border-radius:4px;overflow:hidden;min-width:70px}.bar i{display:block;height:100%}
+canvas{width:100%;background:#10161d;border:1px solid var(--l);border-radius:8px}.x{color:var(--dn);border:0;padding:2px 6px}
+</style>
+</head>
+<body>
+<header><b>💶 Money</b>
+  <nav><button data-v="month" class="on">Month</button><button data-v="overview">Overview</button><button data-v="setup">Setup</button></nav>
+  <span id="st">local only</span>
+  <button id="exp" title="Download a backup of all data">Backup</button><button id="impb" title="Load a backup file">Restore</button><input id="imp" type="file" accept=".json" hidden>
+</header>
+<main id="app"></main>
+<script src="degiro_snapshot.js"></script>
+<script>
+"use strict";
+const KEY = "money.v1", SKEY = "money.sync", $ = s => document.querySelector(s);
+const eur = (x, d = 0) => (x < 0 ? "−" : "") + "€" + Math.abs(+x || 0).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const pct = x => isFinite(x) ? (100 * x).toFixed(0) + "%" : "–";
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const uid = () => Math.random().toString(36).slice(2, 8);
+const thisMonth = () => new Date().toISOString().slice(0, 7);
+const addMonths = (m, k) => { const d = new Date(m + "-01T00:00:00Z"); d.setUTCMonth(d.getUTCMonth() + k); return d.toISOString().slice(0, 7); };
+const sum = o => Object.values(o || {}).reduce((a, b) => a + (+b || 0), 0);
+const hhmm = () => new Date().toTimeString().slice(0, 5);
+
+const DEFAULTS = {
+  settings: {
+    incomes: [{ id: "sal", name: "Salary (net)" }, { id: "oth", name: "Other income" }],
+    categories: ["Housing (rent/mortgage)", "Utilities & internet", "Groceries", "Transport", "Health", "Insurance",
+      "Phone & subscriptions", "Eating out & leisure", "Shopping & personal", "Travel", "Other"].map((n, i) => ({ id: "c" + i, name: n, budget: 0 })),
+    savings: [{ id: "inv", name: "Invested (e.g. broker plan)", target: 0 }, { id: "sav", name: "To savings / emergency fund", target: 0 }],
+    accounts: [{ id: "cur", name: "Current account", emergency: false }, { id: "efund", name: "Savings / emergency fund", emergency: true }],
+    emergencyMonths: 6
+  },
+  months: {}
+};
+let db = load(), view = "month", cur = thisMonth();
+
+function load() { try { const d = JSON.parse(localStorage.getItem(KEY)); if (d && d.settings) return d; } catch (e) {} return JSON.parse(JSON.stringify(DEFAULTS)); }
+function save() { db.updated = new Date().toISOString(); localStorage.setItem(KEY, JSON.stringify(db)); schedulePush(); }
+function blank() { return { income: {}, expenses: {}, saved: {}, balances: {}, degiro: null, note: "" }; }
+function month(m) { return db.months[m] || (db.months[m] = blank()); }
+function has(m) { const x = db.months[m]; return !!x && !!(sum(x.income) || sum(x.expenses) || sum(x.saved) || sum(x.balances) || x.degiro); }
+
+// ---------- GitHub sync (private data repo; fine-grained token kept in this browser only) ----------
+let sync = (() => { try { return JSON.parse(localStorage.getItem(SKEY)); } catch (e) { return null; } })();
+let remoteSha = null, remoteUpdated = null, pushTimer = null, REMOTE_SNAP = null;
+const b64e = s => { const b = new TextEncoder().encode(s); let t = ""; for (let i = 0; i < b.length; i += 0x8000) t += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(t); };
+const b64d = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g, "")), c => c.charCodeAt(0)));
+const ghUrl = p => `https://api.github.com/repos/${encodeURIComponent(sync.owner)}/${encodeURIComponent(sync.repo)}/contents/${p.split("/").map(encodeURIComponent).join("/")}`;
+const ghHdr = () => ({ Authorization: "Bearer " + sync.token, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" });
+function status(t, err) { const s = $("#st"); s.textContent = t; s.className = err ? "err" : ""; }
+
+async function ghGet(path) {
+  const r = await fetch(ghUrl(path) + "?ref=" + encodeURIComponent(sync.branch), { headers: ghHdr(), cache: "no-store" });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(r.status === 401 ? "token rejected" : "GitHub " + r.status);
+  const j = await r.json();
+  return { sha: j.sha, text: b64d(j.content) };
+}
+async function ghPut(path, text, sha) {
+  const body = { message: "money: update " + new Date().toISOString().slice(0, 16), content: b64e(text), branch: sync.branch };
+  if (sha) body.sha = sha;
+  return fetch(ghUrl(path), { method: "PUT", headers: ghHdr(), body: JSON.stringify(body) });
+}
+async function pull() {
+  if (!sync) return;
+  status("syncing…");
+  try {
+    const f = await ghGet(sync.path);
+    if (!f) { remoteSha = null; await push(); }
+    else {
+      const remote = JSON.parse(f.text);
+      remoteSha = f.sha; remoteUpdated = remote.updated || "";
+      if (!db.updated || remoteUpdated >= db.updated) { db = remote; localStorage.setItem(KEY, JSON.stringify(db)); }
+      else await push();
+    }
+    try { const s = await ghGet("degiro_snapshot.json"); REMOTE_SNAP = s ? JSON.parse(s.text) : null; } catch (e) {}
+    if (!/saved|loaded/.test($("#st").textContent)) status("☁ synced " + hhmm());
+  } catch (e) { status("⚠ sync: " + e.message + " (working locally)", true); }
+  render();
+}
+async function push() {
+  pushTimer = null;
+  if (!sync) return;
+  status("saving…");
+  try {
+    let r = await ghPut(sync.path, JSON.stringify(db, null, 1), remoteSha);
+    if (r.status === 409 || r.status === 422) {
+      const f = await ghGet(sync.path), remote = f ? JSON.parse(f.text) : null;
+      if (remote && remote.updated !== remoteUpdated &&
+          !confirm("Another device saved changes at " + String(remote.updated).replace("T", " ").slice(0, 16) +
+                   " UTC.\nOK = overwrite them with this device's data.\nCancel = load the other device's data.")) {
+        db = remote; remoteSha = f.sha; remoteUpdated = remote.updated; localStorage.setItem(KEY, JSON.stringify(db)); render();
+        status("☁ loaded newer data " + hhmm()); return;
+      }
+      r = await ghPut(sync.path, JSON.stringify(db, null, 1), f ? f.sha : null);
+    }
+    if (!r.ok) throw new Error(r.status === 401 ? "token rejected" : "GitHub " + r.status);
+    remoteSha = (await r.json()).content.sha; remoteUpdated = db.updated;
+    status("☁ saved " + hhmm());
+  } catch (e) { status("⚠ not saved to GitHub: " + e.message + " (kept locally)", true); }
+}
+function schedulePush() { if (!sync) return; clearTimeout(pushTimer); status("unsaved changes…"); pushTimer = setTimeout(push, 1500); }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && sync && !pushTimer) pull(); });
+
+// ---------- DEGIRO value: synced snapshot (written weekly by the Trading Lab) or a local snapshot file ----------
+function snap() {
+  const L = window.DEGIRO_SNAPSHOT || null, R = REMOTE_SNAP;
+  return R && (!L || R.as_of >= L.as_of) ? R : L;
+}
+function snapMonth() { const s = snap(); return s ? String(s.as_of).slice(0, 7) : null; }
+
+function calc(m) {
+  const x = db.months[m] || blank(), S = db.settings, s = snap();
+  const income = sum(x.income), spend = sum(x.expenses), saved = sum(x.saved);
+  const target = S.savings.reduce((a, k) => a + (+k.target || 0), 0);
+  const deg = x.degiro != null ? +x.degiro : (s && m === snapMonth() ? +s.value : 0);
+  const cash = sum(x.balances), efund = S.accounts.filter(a => a.emergency).reduce((a, k) => a + (+x.balances[k.id] || 0), 0);
+  return { income, spend, saved, target, left: income - spend - saved, rate: income ? saved / income : NaN, cash, deg, worth: cash + deg, efund };
+}
+function months12(end) { return Array.from({ length: 12 }, (_, k) => addMonths(end, k - 11)); }
+function avgSpend(end, n = 3) { const ms = Array.from({ length: n }, (_, k) => addMonths(end, -k)).filter(has); return ms.length ? ms.reduce((a, m) => a + calc(m).spend, 0) / ms.length : 0; }
+
+function render() {
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.v === view));
+  $("#app").innerHTML = view === "month" ? vMonth() : view === "overview" ? vOverview() : vSetup();
+  bind();
+  if (view === "overview") chart();
+}
+
+function row(label, path, val, extra = "") {
+  return `<tr><td class="l">${esc(label)}</td><td><input type="number" step="0.01" data-p="${path}" value="${val ?? ""}"></td>${extra}</tr>`;
+}
+
+function vMonth() {
+  const S = db.settings, x = db.months[cur] || blank(), r = calc(cur), prev = addMonths(cur, -1), s = snap();
+  const em = avgSpend(cur) ? r.efund / avgSpend(cur) : NaN;
+  const kp = (v, t, cls = "") => `<div class="kp"><div class="v ${cls}">${v}</div><div class="s">${t}</div></div>`;
+  const budgetTotal = S.categories.reduce((a, c) => a + (+c.budget || 0), 0);
+  return `
+  <div class="c"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+    <button id="pm">◀</button><input type="month" id="mon" value="${cur}"><button id="nm">▶</button>
+    <button id="copy" title="Copy income, expenses and savings from ${prev}">Copy from ${prev}</button>
+    <span class="sm">Fill in at month end. ${sync ? "Synced to your private GitHub repo." : "Saved in this browser only: set up Sync (Setup tab) or press Backup."}</span></div></div>
+  <div class="c k">
+    ${kp(eur(r.income), "Income")}${kp(eur(r.spend), "Spent (budget " + eur(budgetTotal) + ")", budgetTotal && r.spend > budgetTotal ? "neg" : "")}
+    ${kp(eur(r.saved), "Saved & invested (target " + eur(r.target) + ")", r.target && r.saved >= r.target ? "pos" : "w")}
+    ${kp(pct(r.rate), "Savings rate", r.rate >= 0.2 ? "pos" : "")}
+    ${kp(eur(r.left), r.left >= 0 ? "Unassigned (left in account)" : "Over-spent (taken from balances)", r.left >= 0 ? "" : "neg")}
+    ${kp(eur(r.worth), "Net worth (balances + DEGIRO)")}
+    ${kp(isFinite(em) ? em.toFixed(1) + " mo" : "–", "Emergency fund (target " + S.emergencyMonths + " mo)", em >= S.emergencyMonths ? "pos" : "w")}
+  </div>
+  <div class="g">
+   <div class="c"><h3>Income</h3><table>${S.incomes.map(i => row(i.name, "income." + i.id, x.income[i.id])).join("")}</table></div>
+   <div class="c"><h3>Saved & invested</h3><table><tr><th class="l"></th><th>Actual</th><th>Target</th></tr>
+     ${S.savings.map(k => row(k.name, "saved." + k.id, x.saved[k.id], `<td class="mut">${eur(k.target)}</td>`)).join("")}</table></div>
+  </div>
+  <div class="c"><h3>Expenses vs budget</h3><table><tr><th class="l">Category</th><th>Actual</th><th>Budget</th><th class="l">Used</th><th>Left</th></tr>
+   ${S.categories.map(c => { const a = +x.expenses[c.id] || 0, b = +c.budget || 0, u = b ? a / b : (a ? 2 : 0);
+     return row(c.name, "expenses." + c.id, x.expenses[c.id], `<td class="mut">${eur(b)}</td><td class="l"><div class="bar"><i style="width:${Math.min(100, u * 100)}%;background:${u > 1 ? "var(--dn)" : u > 0.9 ? "var(--w)" : "var(--up)"}"></i></div></td><td class="${b - a < 0 ? "neg" : ""}">${b ? eur(b - a) : "–"}</td>`); }).join("")}
+   <tr><td class="l"><b>Total</b></td><td><b>${eur(r.spend)}</b></td><td class="mut"><b>${eur(budgetTotal)}</b></td><td></td><td class="${budgetTotal - r.spend < 0 ? "neg" : ""}">${budgetTotal ? eur(budgetTotal - r.spend) : "–"}</td></tr></table></div>
+  <div class="g">
+   <div class="c"><h3>Balances at month end</h3><table>${S.accounts.map(a => row(a.name + (a.emergency ? " (emergency)" : ""), "balances." + a.id, x.balances[a.id])).join("")}
+     <tr><td class="l">DEGIRO portfolio</td><td><input type="number" step="0.01" data-p="degiro" value="${x.degiro ?? ""}" placeholder="${s && cur === snapMonth() ? (+s.value).toFixed(0) : "value"}"></td></tr></table>
+     <p class="sm">${s ? `DEGIRO auto-value ${eur(s.value)} (cost ${eur(s.cost)}) as of ${esc(s.as_of)} from the Trading Lab's weekly run; used for ${esc(snapMonth())} and frozen into it once you enter data. Typing a value overrides it.` : "No DEGIRO snapshot available: type the value from the DEGIRO app."}</p></div>
+   <div class="c"><h3>Note</h3><textarea data-p="note" rows="5" style="width:100%;background:#10161d;color:var(--t);border:1px solid var(--l);border-radius:6px;padding:6px">${esc(x.note)}</textarea></div>
+  </div>`;
+}
+
+function vOverview() {
+  const ms = months12(cur).filter(has);
+  if (!ms.length) return `<div class="c">No data yet: fill in a month first.</div>`;
+  const R = ms.map(m => [m, calc(m)]), S = db.settings, n = R.length;
+  const tot = k => R.reduce((a, [, r]) => a + r[k], 0);
+  const hit = R.filter(([, r]) => r.target && r.saved >= r.target).length;
+  const cats = S.categories.map(c => ({ ...c, avg: ms.reduce((a, m) => a + (+db.months[m].expenses[c.id] || 0), 0) / n })).sort((a, b) => b.avg - a.avg);
+  const first = R[0][1].worth, last = R[n - 1][1].worth, avgS = tot("spend") / n;
+  return `
+  <div class="c k">
+   <div class="kp"><div class="v">${eur(tot("income") / n)}</div><div class="s">Avg income / month (${n} mo)</div></div>
+   <div class="kp"><div class="v">${eur(avgS)}</div><div class="s">Avg spending / month</div></div>
+   <div class="kp"><div class="v">${eur(tot("saved") / n)}</div><div class="s">Avg saved / month</div></div>
+   <div class="kp"><div class="v">${pct(tot("saved") / tot("income"))}</div><div class="s">Savings rate</div></div>
+   <div class="kp"><div class="v ${hit === n ? "pos" : "w"}">${hit}/${n}</div><div class="s">Months savings target hit</div></div>
+   <div class="kp"><div class="v ${last - first >= 0 ? "pos" : "neg"}">${eur(last - first)}</div><div class="s">Net worth change ${esc(R[0][0])} → ${esc(R[n - 1][0])}</div></div>
+  </div>
+  <div class="c"><h3>Last 12 months</h3><canvas id="cv" height="240"></canvas>
+   <p class="sm"><span style="color:var(--up)">■</span> income &nbsp; <span style="color:var(--dn)">■</span> spent &nbsp; <span style="color:var(--a)">■</span> saved &nbsp; <span style="color:var(--w)">━</span> net worth</p></div>
+  <div class="g">
+   <div class="c"><h3>Month by month</h3><table><tr><th class="l">Month</th><th>Income</th><th>Spent</th><th>Saved</th><th>Rate</th><th>Net worth</th></tr>
+    ${R.map(([m, r]) => `<tr><td class="l"><a href="#" data-m="${m}" style="color:var(--a)">${m}</a></td><td>${eur(r.income)}</td><td>${eur(r.spend)}</td><td class="${r.target && r.saved < r.target ? "w" : ""}">${eur(r.saved)}</td><td>${pct(r.rate)}</td><td>${eur(r.worth)}</td></tr>`).join("")}</table></div>
+   <div class="c"><h3>Where the money goes (avg / month)</h3><table><tr><th class="l">Category</th><th>Avg</th><th>Budget</th><th>Share</th></tr>
+    ${cats.filter(c => c.avg || c.budget).map(c => `<tr><td class="l">${esc(c.name)}</td><td class="${c.budget && c.avg > c.budget ? "neg" : ""}">${eur(c.avg)}</td><td class="mut">${eur(c.budget)}</td><td>${avgS ? pct(c.avg / avgS) : "–"}</td></tr>`).join("")}</table></div>
+  </div>`;
+}
+
+function listEditor(title, key, fields) {
+  return `<div class="c"><h3>${title}</h3><table>${db.settings[key].map((it, k) => `<tr>${fields.map(f => f === "name"
+    ? `<td class="l"><input class="n" data-s="${key}.${k}.name" value="${esc(it.name)}"></td>`
+    : f === "emergency" ? `<td><label class="sm"><input type="checkbox" data-s="${key}.${k}.emergency" ${it.emergency ? "checked" : ""} style="width:auto"> emergency fund</label></td>`
+    : `<td><input type="number" step="1" min="0" data-s="${key}.${k}.${f}" value="${it[f] ?? 0}"></td>`).join("")}<td><button class="x" data-del="${key}.${k}" title="Remove">✕</button></td></tr>`).join("")}</table>
+    <button data-add="${key}">+ Add</button></div>`;
+}
+
+function vSetup() {
+  const sy = sync || { owner: "jm-kairos", repo: "money-data", path: "money-data.json", branch: "main", token: "" };
+  return `<div class="c"><h3>☁ Sync across devices (private GitHub repo)</h3>
+   <table><tr><td class="l">Owner / repo</td><td class="l"><input class="n" id="so" value="${esc(sy.owner)}" style="width:120px"> / <input class="n" id="sr" value="${esc(sy.repo)}" style="width:140px"></td></tr>
+   <tr><td class="l">File / branch</td><td class="l"><input class="n" id="sp" value="${esc(sy.path)}" style="width:150px"> on <input class="n" id="sb" value="${esc(sy.branch)}" style="width:80px"></td></tr>
+   <tr><td class="l">Fine-grained token</td><td class="l"><input class="n" id="stk" type="password" autocomplete="off" placeholder="${sync ? "saved on this device" : "github_pat_…"}" style="width:300px"></td></tr></table>
+   <p><button class="p" id="sconnect">${sync ? "Update & sync now" : "Connect & sync"}</button> ${sync ? `<button id="sdisc">Disconnect this device</button>` : ""}</p>
+   <p class="sm">Create the token at github.com → Settings → Developer settings → Fine-grained tokens: <b>Only select repositories</b> → your private data repo, <b>Repository permissions → Contents: Read and write</b>, expiry up to 1 year. It is stored only in this browser and sent only to api.github.com. On a shared computer, press Disconnect when done.</p></div>
+   <div class="g">${listEditor("Expense categories & monthly budget (€)", "categories", ["name", "budget"])}
+   ${listEditor("Saving & investing: monthly target (€)", "savings", ["name", "target"])}</div>
+   <div class="g">${listEditor("Income sources", "incomes", ["name"])}${listEditor("Accounts (balances you track)", "accounts", ["name", "emergency"])}</div>
+   <div class="c"><h3>Emergency fund target</h3><input type="number" min="0" step="1" data-s="emergencyMonths" value="${db.settings.emergencyMonths}"> months of average spending
+   <p class="sm">Without Sync, data lives only in this browser (key "${KEY}"): use Backup regularly. Restore loads a backup into any browser.</p></div>`;
+}
+
+function setPath(obj, path, v) { const p = path.split("."), last = p.pop(); p.reduce((o, k) => o[k], obj)[last] = v; }
+
+function bind() {
+  document.querySelectorAll("[data-p]").forEach(el => el.onchange = () => {
+    const x = month(cur), p = el.dataset.p, s = snap();
+    if (p === "note") x.note = el.value;
+    else if (p === "degiro") x.degiro = el.value === "" ? null : +el.value;
+    else { const [g, id] = p.split("."); if (el.value === "") delete x[g][id]; else x[g][id] = +el.value; }
+    // Freeze the weekly DEGIRO snapshot into the month it belongs to, so past months keep their net worth.
+    if (x.degiro == null && p !== "degiro" && s && cur === snapMonth()) x.degiro = +s.value;
+    if (!has(cur) && !x.note) delete db.months[cur];
+    save(); render();
+  });
+  document.querySelectorAll("[data-s]").forEach(el => el.onchange = () => {
+    setPath(db.settings, el.dataset.s, el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value); save(); render();
+  });
+  document.querySelectorAll("[data-add]").forEach(b => b.onclick = () => { db.settings[b.dataset.add].push({ id: uid(), name: "New", budget: 0, target: 0 }); save(); render(); });
+  document.querySelectorAll("[data-del]").forEach(b => b.onclick = () => { const [k, i] = b.dataset.del.split("."); if (confirm("Remove this item?")) { db.settings[k].splice(+i, 1); save(); render(); } });
+  document.querySelectorAll("[data-m]").forEach(a => a.onclick = e => { e.preventDefault(); cur = a.dataset.m; view = "month"; render(); });
+  const mon = $("#mon"); if (mon) mon.onchange = () => { cur = mon.value || thisMonth(); render(); };
+  if ($("#pm")) { $("#pm").onclick = () => { cur = addMonths(cur, -1); render(); }; $("#nm").onclick = () => { cur = addMonths(cur, 1); render(); }; }
+  if ($("#copy")) $("#copy").onclick = () => {
+    const p = db.months[addMonths(cur, -1)]; if (!p) return alert("Nothing to copy from the previous month.");
+    const x = month(cur); ["income", "expenses", "saved"].forEach(g => x[g] = { ...p[g] }); save(); render();
+  };
+  if ($("#sconnect")) $("#sconnect").onclick = () => {
+    const tok = $("#stk").value.trim() || (sync && sync.token);
+    if (!tok) return alert("Paste your fine-grained token first.");
+    sync = { owner: $("#so").value.trim(), repo: $("#sr").value.trim(), path: $("#sp").value.trim(), branch: $("#sb").value.trim() || "main", token: tok };
+    localStorage.setItem(SKEY, JSON.stringify(sync)); remoteSha = null; pull();
+  };
+  if ($("#sdisc")) $("#sdisc").onclick = () => {
+    if (!confirm("Remove the token from this browser? Your data stays in GitHub (and a local copy here).")) return;
+    localStorage.removeItem(SKEY); sync = null; REMOTE_SNAP = null; status("local only"); render();
+  };
+}
+
+function chart() {
+  const cv = $("#cv"); if (!cv) return;
+  const ms = months12(cur), R = ms.map(m => has(m) ? calc(m) : null), ok = R.filter(Boolean);
+  const r = devicePixelRatio || 1, W = cv.clientWidth, H = 240; cv.width = W * r; cv.height = H * r; cv.style.height = H + "px";
+  const g = cv.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0);
+  const max = Math.max(1, ...ok.flatMap(x => [x.income, x.spend, x.saved])), wmax = Math.max(1, ...ok.map(x => x.worth));
+  const L = 10, B = 22, T = 10, cw = (W - L * 2) / 12, y = v => T + (H - T - B) * (1 - v / max), yw = v => T + (H - T - B) * (1 - v / wmax);
+  g.font = "11px Segoe UI";
+  ms.forEach((m, k) => {
+    g.fillStyle = "#8796a5"; g.fillText(m.slice(2), L + k * cw + cw / 2 - 14, H - 6); const x = R[k]; if (!x) return;
+    [["#2ecc71", x.income], ["#ff5c5c", x.spend], ["#4da3ff", x.saved]].forEach(([c, v], j) => { g.fillStyle = c; g.fillRect(L + k * cw + 4 + j * (cw - 8) / 3, y(v), (cw - 8) / 3 - 2, H - B - y(v)); });
+  });
+  g.strokeStyle = "#f5b041"; g.lineWidth = 2; g.beginPath(); let s = false;
+  R.forEach((x, k) => { if (!x || !x.worth) return; const px = L + k * cw + cw / 2; s ? g.lineTo(px, yw(x.worth)) : g.moveTo(px, yw(x.worth)); s = true; }); g.stroke();
+}
+
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => { view = b.dataset.v; render(); });
+$("#exp").onclick = () => {
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(db, null, 1)], { type: "application/json" }));
+  a.download = "money-backup-" + new Date().toISOString().slice(0, 10) + ".json"; a.click();
+};
+$("#impb").onclick = () => $("#imp").click();
+$("#imp").onchange = async e => {
+  try { const d = JSON.parse(await e.target.files[0].text()); if (!d.settings || !d.months) throw 0; if (confirm("Replace all current data with this backup?")) { db = d; save(); render(); } }
+  catch (err) { alert("Not a valid backup file."); }
+  e.target.value = "";
+};
+render();
+if (sync) pull();
+</script>
+</body>
+</html>
