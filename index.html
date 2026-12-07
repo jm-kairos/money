@@ -152,6 +152,7 @@ function vMonth() {
   <div class="c"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
     <button id="pm">◀</button><input type="month" id="mon" value="${cur}"><button id="nm">▶</button>
     <button id="copy" title="Copy income, expenses and savings from ${prev}">Copy from ${prev}</button>
+    <button id="dgb" title="DEGIRO → Inbox/Activity → Transactions or Portfolio → Export → CSV">Import DEGIRO CSV</button><input id="dgf" type="file" accept=".csv" multiple hidden>
     <span class="sm">Fill in at month end. ${sync ? "Synced to your private GitHub repo." : "Saved in this browser only: set up Sync (Setup tab) or press Backup."}</span></div></div>
   <div class="c k">
     ${kp(eur(r.income), "Income")}${kp(eur(r.spend), "Spent (budget " + eur(budgetTotal) + ")", budgetTotal && r.spend > budgetTotal ? "neg" : "")}
@@ -229,6 +230,53 @@ function vSetup() {
 
 function setPath(obj, path, v) { const p = path.split("."), last = p.pop(); p.reduce((o, k) => o[k], obj)[last] = v; }
 
+// ---------- DEGIRO CSV import (parsed locally; nothing leaves the browser except the normal sync) ----------
+function csvRows(text) {
+  const rows = []; let row = [], f = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; }
+    else if (c === '"') q = true;
+    else if (c === ",") { row.push(f); f = ""; }
+    else if (c === "\n" || c === "\r") { if (c === "\r" && text[i + 1] === "\n") i++; row.push(f); rows.push(row); row = []; f = ""; }
+    else f += c;
+  }
+  if (f || row.length) { row.push(f); rows.push(row); }
+  return rows.filter(r => r.some(x => x.trim()));
+}
+const dnum = s => { s = String(s || "").trim().replace(/\u00a0/g, ""); if (!s) return 0; if (s.includes(",")) s = s.replace(/\./g, "").replace(",", "."); const v = parseFloat(s); return isFinite(v) ? v : 0; };
+const pickId = (list, ids, re) => (list.find(x => ids.includes(x.id)) || list.find(x => re.test(x.name)) || {}).id;
+
+async function importDegiro(files) {
+  const counts = new Map(), sample = new Map(); let portfolio = null, pMonth = cur;
+  for (const file of files) {
+    const rows = csvRows((await file.text()).replace(/^\uFEFF/, "")), h = (rows[0] || []).map(x => x.trim());
+    if (h[0] === "Date" && h[1] === "Time" && h[3] === "ISIN") {                       // Transactions export
+      const local = new Map();
+      for (const r of rows.slice(1)) {
+        if (r.length < 16 || !/^\d{2}-\d{2}-\d{4}$/.test(r[0])) continue;
+        const k = [r[0], r[1], r[3], r[6], r[7], r[9], r[15], r[16] || ""].join("|");   // identity of a fill (product text ignored)
+        local.set(k, (local.get(k) || 0) + 1); sample.set(k, r);
+      }
+      local.forEach((n, k) => counts.set(k, Math.max(counts.get(k) || 0, n)));         // overlapping exports never double count
+    } else if (h[0] === "Product" && /Symbol|ISIN/.test(h[1] || "")) {                // Portfolio export (no date inside:
+      portfolio = rows.slice(1).reduce((a, r) => a + dnum(r[6]), 0);                  // use the file's own date)
+      if (file.lastModified) { const d = new Date(file.lastModified); pMonth = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); }
+    }
+  }
+  const byMonth = {};
+  counts.forEach((n, k) => { const r = sample.get(k), m = r[0].slice(6, 10) + "-" + r[0].slice(3, 5); byMonth[m] = (byMonth[m] || 0) - n * dnum(r[15]); });
+  const S = db.settings, inv = pickId(S.savings, ["inv"], /invest|broker|degiro/i), brk = pickId(S.accounts, ["brk"], /invest|broker|degiro/i);
+  const ms = Object.keys(byMonth).sort(), lines = [];
+  if (ms.length && inv) ms.forEach(m => lines.push(`${m}: Invested = ${eur(byMonth[m], 2)}`));
+  if (portfolio != null && brk) lines.push(`${pMonth}: ${S.accounts.find(a => a.id === brk).name} balance = ${eur(portfolio, 2)} (Portfolio file date)`);
+  if (!lines.length) return alert("No DEGIRO Transactions or Portfolio CSV recognised (or no 'Invested' saving / 'Investments' account in Setup).");
+  if (!confirm("Import from DEGIRO (existing values are replaced):\n\n" + lines.join("\n"))) return;
+  if (inv) ms.forEach(m => { month(m).saved[inv] = Math.round(byMonth[m] * 100) / 100; });
+  if (portfolio != null && brk) month(pMonth).balances[brk] = Math.round(portfolio * 100) / 100;
+  save(); render();
+}
+
 function bind() {
   document.querySelectorAll("[data-p]").forEach(el => el.onchange = () => {
     const x = month(cur), p = el.dataset.p;
@@ -249,6 +297,7 @@ function bind() {
     const p = db.months[addMonths(cur, -1)]; if (!p) return alert("Nothing to copy from the previous month.");
     const x = month(cur); ["income", "expenses", "saved"].forEach(g => x[g] = { ...p[g] }); save(); render();
   };
+  if ($("#dgb")) { $("#dgb").onclick = () => $("#dgf").click(); $("#dgf").onchange = e => { const f = [...e.target.files]; e.target.value = ""; if (f.length) importDegiro(f); }; }
   if ($("#sconnect")) $("#sconnect").onclick = () => {
     const tok = $("#stk").value.trim() || (sync && sync.token);
     if (!tok) return alert("Paste your fine-grained token first.");
