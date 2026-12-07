@@ -29,7 +29,7 @@ canvas{width:100%;background:#10161d;border:1px solid var(--l);border-radius:8px
   <button id="exp" title="Download a backup of all data">Backup</button><button id="impb" title="Load a backup file">Restore</button><input id="imp" type="file" accept=".json" hidden>
 </header>
 <main id="app"></main>
-<script src="degiro_snapshot.js"></script>
+<script>if (location.protocol === "file:") document.write('<script src="degiro_snapshot.js"><\/script>');</script>
 <script>
 "use strict";
 const KEY = "money.v1", SKEY = "money.sync", $ = s => document.querySelector(s);
